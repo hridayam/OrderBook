@@ -50,54 +50,19 @@ class TradePageViewModel {
             guard let self else { return }
             do {
                 let stream = try await service.subscribe(to: selectedPair.baseCcy, nSigFigs: precision.nSigFigs)
-                for try await update in stream {
-                    guard update.levels.count == 2 else {
-                        state = .error(VMError.missingBidOrAskData)
-                        return
-                    }
-                    
-                    var asksRunning: Decimal = 0
-                    var bidsRunning: Decimal = 0
-                    let bids = update.levels[0]
-                    let asks = update.levels[1]
-                    
-                    let bidsTuple = bids.enumerated().map { i, level in
-                        bidsRunning += Decimal(string: level.sz) ?? 0
-                        return (i, level, bidsRunning)
-                    }
-                    
-                    let asksTuple = asks.enumerated().map { i, level in
-                        asksRunning += Decimal(string: level.sz) ?? 0
-                        return (i, level, asksRunning)
-                    }
-                    
-                    let askRows = Array(generateBookRowModels(asksTuple, maxTotal: asksRunning, idPrefix: "ask").reversed()) // red
-                    let bidRows = generateBookRowModels(bidsTuple, maxTotal: bidsRunning, idPrefix: "bid") // green
-                    
-                    guard
-                        let bestBid = Decimal(string: bids.first?.px ?? ""),
-                        let bestAsk = Decimal(string: asks.first?.px ?? "")
-                    else {
-                        state = .error(VMError.unableToGetSpread)
-                        return
-                    }
-                    
-                    let spread = bestAsk - bestBid
-                    let spreadPct = spread / bestAsk * 100
-                    
-                    state = .data(
-                        .init(
-                            bidModels: bidRows,
-                            askModels: askRows,
-                            spread: spread,
-                            spreadPCT: spreadPct
-                        )
-                    )
-                }
+                await handleData(in: stream)
             } catch {
                 state = .error(error)
             }
         }
+    }
+    
+    func appIsInBackground() {
+        service.disconnect()
+    }
+    
+    func appDidBecomeActive() {
+        Task { await reconnectIfNeeded() }
     }
     
     func updatePair(to newPair: Pair) {
@@ -113,6 +78,15 @@ class TradePageViewModel {
     func updatePrecision(to newPrecision: Pair.PrecisionOption) {
         precision = newPrecision
         connectWebSocket()
+    }
+    
+    private func reconnectIfNeeded() async {
+        do {
+            let stream = try await service.reconnect()
+            await handleData(in: stream)
+        } catch {
+            state = .error(error)
+        }
     }
     
     private func generateBookRowModels(
@@ -143,5 +117,60 @@ class TradePageViewModel {
         }
         
         return rowModels
+    }
+    
+    private func handleData(in stream: AsyncThrowingStream<BookModel, any Error>) async {
+        do {
+            for try await update in stream {
+                guard update.levels.count == 2 else {
+                    state = .error(VMError.missingBidOrAskData)
+                    return
+                }
+                
+                let bids = update.levels[0]
+                let asks = update.levels[1]
+                
+                let (bidsTuple, bidsTotal) = generateRowTuple(levels: bids)
+                let (asksTuple, asksTotal) = generateRowTuple(levels: asks)
+                
+                let askRows = Array(generateBookRowModels(asksTuple, maxTotal: asksTotal, idPrefix: "ask").reversed()) // red
+                let bidRows = generateBookRowModels(bidsTuple, maxTotal: bidsTotal, idPrefix: "bid") // green
+                
+                guard
+                    let bestBid = Decimal(string: bids.first?.px ?? ""),
+                    let bestAsk = Decimal(string: asks.first?.px ?? "")
+                else {
+                    state = .error(VMError.unableToGetSpread)
+                    return
+                }
+                
+                let spread = bestAsk - bestBid
+                let spreadPct = spread / bestAsk * 100
+                
+                state = .data(
+                    .init(
+                        bidModels: bidRows,
+                        askModels: askRows,
+                        spread: spread,
+                        spreadPCT: spreadPct
+                    )
+                )
+            }
+        } catch {
+            state = .error(error)
+        }
+    }
+    
+    private func generateRowTuple(
+        levels: [LevelModel]
+    ) -> ([(idx: Int, LevelModel, running: Decimal)], total: Decimal) {
+        var running: Decimal = 0
+        
+        let tuple = levels.enumerated().map { i, level in
+            running += Decimal(string: level.sz) ?? 0
+            return (idx: i, level, running: running)
+        }
+        
+        return (tuple, total: running)
     }
 }

@@ -9,7 +9,12 @@ import Foundation
 
 @MainActor
 protocol OrderBookService {
-    func subscribe(to symbol: String, nSigFigs: Int?) async throws -> AsyncThrowingStream<BookModel, Error>
+    func subscribe(
+        to symbol: String,
+        nSigFigs: Int?
+    ) async throws -> AsyncThrowingStream<BookModel, Error>
+    func disconnect()
+    func reconnect() async throws -> AsyncThrowingStream<BookModel, Error>
 }
 
 struct OrderBookState {
@@ -37,27 +42,38 @@ class OrderBookServiceImpl: OrderBookService {
     
     private var continuation: AsyncThrowingStream<BookModel, Error>.Continuation?
     private var receiveTask: Task<Void, Never>?
-    private var task: URLSessionWebSocketTask
+    private var task: URLSessionWebSocketTask?
     private var currentSubscriptionModel: BookSubscriptionModel?
+    // for reconnection
+    private var lastSymbol: String?
+    private var lastNSigFigs: Int?
     
-    init() {
-        self.task = URLSession.shared.webSocketTask(with: Constant.wsUrl)
-        task.resume()
-    }
+    init() { }
     
-    func subscribe(to symbol: String, nSigFigs: Int?) async throws -> AsyncThrowingStream<BookModel, Error> {
-        let bookSubscriptionModel = BookSubscriptionModel(
+    func subscribe(
+        to symbol: String,
+        nSigFigs: Int?
+    ) async throws -> AsyncThrowingStream<BookModel, Error> {
+        lastSymbol = symbol
+        lastNSigFigs = nSigFigs
+        
+        if task == nil {
+            task = makeTask()
+        }
+        
+        let model = BookSubscriptionModel(
             method: .subscribe,
             symbol: symbol,
             nSigFigs: nSigFigs
         )
-        guard let encodedBookSubscriptionModel = try? JSONEncoder().encode(bookSubscriptionModel) else {
+        
+        guard let encodedModel = try? JSONEncoder().encode(model) else {
             throw OrderBookState.WSError.encodingError
         }
 
         try await unsubscribe()
-        try await task.send(.string(String(decoding: encodedBookSubscriptionModel, as: UTF8.self)))
-        currentSubscriptionModel = bookSubscriptionModel
+        try await task?.send(.string(String(decoding: encodedModel, as: UTF8.self)))
+        currentSubscriptionModel = model
         
         return connect()
     }
@@ -69,10 +85,11 @@ class OrderBookServiceImpl: OrderBookService {
 
         self.continuation = continuation
         
-        receiveTask = Task {
+        receiveTask = Task { [weak self] in
+            guard let self else { return }
             do {
                 while !Task.isCancelled {
-                    let message = try await task.receive()
+                    let message = try await task?.receive()
                     switch message {
                     case let .string(text):
                         print(text)
@@ -105,7 +122,7 @@ class OrderBookServiceImpl: OrderBookService {
         continuation.onTermination = { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.receiveTask?.cancel()
-                self?.task.cancel(with: .goingAway, reason: nil)
+                self?.task?.cancel(with: .goingAway, reason: nil)
             }
             
         }
@@ -122,7 +139,31 @@ class OrderBookServiceImpl: OrderBookService {
             throw OrderBookState.WSError.encodingError
         }
         
-        try await task.send(.string(String(decoding: encodedUnsubscriptionModel, as: UTF8.self)))
+        try await task?.send(.string(String(decoding: encodedUnsubscriptionModel, as: UTF8.self)))
+    }
+    
+    func disconnect() {
+        receiveTask?.cancel()
+        receiveTask = nil
+        continuation?.finish()
+        continuation = nil
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+        currentSubscriptionModel = nil    // socket's gone; nothing to unsubscribe from
+    }
+    
+    func reconnect() async throws -> AsyncThrowingStream<BookModel, Error> {
+        guard let lastSymbol else {
+            throw OrderBookState.WSError.disconnected
+        }
+        task = makeTask()
+        return try await subscribe(to: lastSymbol, nSigFigs: lastNSigFigs)
+    }
+    
+    private func makeTask() -> URLSessionWebSocketTask {
+        let task = URLSession.shared.webSocketTask(with: Constant.wsUrl)
+        task.resume()
+        return task
     }
     
     enum Constant {

@@ -8,6 +8,7 @@
 import SwiftUI
 
 struct TradePageView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State var viewModel: TradePageViewModel = .init(
         service: OrderBookServiceImpl()
     )
@@ -55,6 +56,16 @@ struct TradePageView: View {
         .background(Color(red: 0.10, green: 0.10, blue: 0.10))
         .onAppear {
             viewModel.connectWebSocket()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            switch newPhase {
+            case .active:
+                viewModel.appDidBecomeActive()
+            case .background:
+                viewModel.appIsInBackground()
+            default:
+                break
+            }
         }
     }
 }
