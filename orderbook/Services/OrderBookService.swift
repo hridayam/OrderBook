@@ -29,7 +29,7 @@ struct OrderBookState {
     }
 }
 
-class OrderBookServiceImpl: OrderBookService {
+final class OrderBookServiceImpl: OrderBookService {
     
     private struct ChannelPeek: Decodable {
         let channel: String
@@ -89,15 +89,17 @@ class OrderBookServiceImpl: OrderBookService {
             guard let self else { return }
             do {
                 while !Task.isCancelled {
-                    let message = try await task?.receive()
+                    guard let task else { break }
+                    let message = try await task.receive()
+                    var decoder = JSONDecoder()
                     switch message {
                     case let .string(text):
                         print(text)
                         let raw = Data(text.utf8)
-                        let peek = try JSONDecoder().decode(ChannelPeek.self, from: raw)
+                        let peek = try decoder.decode(ChannelPeek.self, from: raw)
                         switch peek.channel {
                         case "l2Book":
-                            let envelope = try JSONDecoder().decode(Envelope<BookModel>.self, from: raw)
+                            let envelope = try decoder.decode(Envelope<BookModel>.self, from: raw)
                             continuation.yield(envelope.data)
                         case "subscriptionResponse", "pong":
                             continue          // expected, not book data

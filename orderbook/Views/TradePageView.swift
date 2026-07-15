@@ -18,6 +18,7 @@ struct TradePageView: View {
             PairView(pair: viewModel.selectedPair) { pair in
                 viewModel.updatePair(to: pair)
             }
+            Spacer()
             switch viewModel.state {
             case .idle:
                 Spacer()
@@ -45,6 +46,7 @@ struct TradePageView: View {
                 )
                 
             }
+            Spacer()
             BookFooterView(
                 pair: viewModel.selectedPair,
                 selectedPrecisionOption: viewModel.precision

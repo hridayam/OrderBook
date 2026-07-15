@@ -9,7 +9,7 @@ import Foundation
 import Observation
 
 @Observable
-class TradePageViewModel {
+final class TradePageViewModel {
     enum State {
         case idle
         case loading
@@ -36,13 +36,12 @@ class TradePageViewModel {
     private(set) var state: State = .idle
     private(set) var selectedPair: Pair = .btc_usd
     private(set) var precision: Pair.PrecisionOption = Pair.btc_usd.defaultPrecision
-    private(set) var fullTick: Decimal?
+    
+    private var isIntentionallyDisconnected = false
     
     init(service: OrderBookService) {
         self.service = service
     }
-    
-    var dataFetcherTask: Task<Void, Never>?
     
     func connectWebSocket() {
         state = .loading
@@ -58,10 +57,12 @@ class TradePageViewModel {
     }
     
     func appIsInBackground() {
+        isIntentionallyDisconnected = true
         service.disconnect()
     }
     
     func appDidBecomeActive() {
+        isIntentionallyDisconnected = false
         Task { await reconnectIfNeeded() }
     }
     
@@ -71,7 +72,6 @@ class TradePageViewModel {
         }
         selectedPair = newPair
         precision = newPair.defaultPrecision
-        fullTick = nil
         connectWebSocket()
     }
     
@@ -157,6 +157,8 @@ class TradePageViewModel {
                 )
             }
         } catch {
+            if isIntentionallyDisconnected { return }
+            if error is CancellationError { return }
             state = .error(error)
         }
     }
